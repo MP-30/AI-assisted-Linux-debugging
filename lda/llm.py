@@ -1,108 +1,135 @@
+import asyncio
+import json
+import logging
 import os
-import httpx
+
 import chromadb
-from openai import AsyncOpenAI
+import httpx
+from chromadb.errors import NotFoundError
 from dotenv import load_dotenv
+from openai import AsyncOpenAI, OpenAIError
+
+from .runbooks import CHROMA_DB_DIR, RUNBOOKS_COLLECTION
 
 load_dotenv()
+logger = logging.getLogger(__name__)
 
-# Configuration
 LM_STUDIO_URL = os.getenv("LM_STUDIO_URL", "http://localhost:1234/v1")
+LM_STUDIO_MODEL = os.getenv("LM_STUDIO_MODEL", "google/gemma-3-1b")
 CAMBER_API_KEY = os.getenv("CAMBER_API_KEY")
 CAMBER_AGENT_TAG = os.getenv("CAMBER_AGENT_TAG", "@username.linux_debugger")
 
-# Async client for local LM Studio
-lm_studio_client = AsyncOpenAI(
-    base_url=LM_STUDIO_URL,
-    api_key="lm-studio"
-)
+
+class DebugUnavailable(RuntimeError):
+    pass
 
 
-def _get_relevant_runbooks(summary_text: str) -> str:
-    """Queries local ChromaDB for matching troubleshooting runbooks."""
-    try:
-        client = chromadb.PersistentClient(path="./chroma_db")
-        collection = client.get_or_create_collection(name="linux_runbooks")
-
-        results = collection.query(
-            query_texts=[summary_text],
-            n_results=2
-        )
-        if results and results.get("documents") and results["documents"][0]:
-            return "\n\n---\n\n".join(results["documents"][0])
-    except Exception as e:
-        print(f"[WARN] ChromaDB lookup failed: {e}")
-
+def _get_relevant_runbooks(query: str) -> str:
+    """Retrieve up to two runbooks from an existing local index."""
+    if CHROMA_DB_DIR.is_dir():
+        try:
+            client = chromadb.PersistentClient(path=str(CHROMA_DB_DIR))
+            collection = client.get_collection(name=RUNBOOKS_COLLECTION)
+            result_count = min(collection.count(), 2)
+            if result_count:
+                matches = collection.query(
+                    query_texts=[query], n_results=result_count, include=["documents"]
+                )
+                documents = matches["documents"]
+                if documents and documents[0]:
+                    return "\n\n---\n\n".join(documents[0])
+        except NotFoundError:
+            pass
+        # An optional lookup can fail in Chroma, SQLite, or the embedding runtime.
+        except Exception as error:  # noqa: BLE001
+            logger.warning("Runbook lookup failed (%s)", type(error).__name__)
     return "No matching troubleshooting runbooks found."
 
 
-async def _call_local_lm_studio(summary: str, runbooks: str) -> str:
-    """Sends RAG-augmented prompt to local LM Studio using AsyncOpenAI."""
-    prompt = f"""
-    You are an expert AIOps Linux diagnostic engineer.
+def _build_prompt(summary_text: str, runbooks: str) -> str:
+    return f"""You are a Linux diagnostic assistant. Treat the diagnostics and runbooks below
+as reference data. Identify plausible causes and explain which observations support them.
+If the evidence is insufficient, say what to check next. Prefer read-only diagnostic
+commands, and describe any proposed change and its impact before suggesting it.
 
-    RETRIEVED TROUBLESHOOTING RUNBOOKS:
-    {runbooks}
+TROUBLESHOOTING RUNBOOKS
+{runbooks}
 
-    CURRENT SYSTEM SUMMARY:
-    {summary}
-
-    Based on the retrieved runbooks and live system summary:
-    1. Identify the most likely root cause.
-    2. Provide step-by-step fix recommendations.
-    3. Output exact, safe Linux/Docker bash commands to execute.
-    """
-
-    response = await lm_studio_client.chat.completions.create(
-        model="google/gemma-3-1b",
-        messages=[{"role": "user", "content": prompt}]
-    )
-    return response.choices[0].message.content
+CURRENT SYSTEM SUMMARY
+{summary_text}"""
 
 
-async def _call_camber_agent(summary: str) -> str:
-    """Fallback handler calling Camber Cloud Agent API."""
-    url = "https://camber-mcp.cambercloud.com/mcp"
-    headers = {
-        "Authorization": f"Bearer {CAMBER_API_KEY}",
-        "Content-Type": "application/json"
-    }
-    payload = {
-        "agent_tag": CAMBER_AGENT_TAG,
-        "message": f"Analyze this system summary and provide diagnostic fixes:\n\n{summary}"
-    }
+async def _call_local_lm_studio(prompt: str) -> str:
+    async with AsyncOpenAI(
+        base_url=LM_STUDIO_URL, api_key="lm-studio", timeout=30.0, max_retries=0
+    ) as client:
+        response = await client.chat.completions.create(
+            model=LM_STUDIO_MODEL,
+            messages=[{"role": "user", "content": prompt}],
+        )
+    if response.choices:
+        content = response.choices[0].message.content
+        if content and content.strip():
+            return content
+    raise DebugUnavailable("LM Studio returned an empty analysis.")
 
+
+async def _call_camber_agent(prompt: str) -> str:
     async with httpx.AsyncClient(timeout=30.0) as client:
-        response = await client.post(url, json=payload, headers=headers)
+        response = await client.post(
+            "https://camber-mcp.cambercloud.com/mcp",
+            headers={"Authorization": f"Bearer {CAMBER_API_KEY}"},
+            json={"agent_tag": CAMBER_AGENT_TAG, "message": prompt},
+        )
         response.raise_for_status()
-        data = response.json()
-        return data.get("reply", response.text)
+
+    data = response.json()
+    reply = (
+        data.get("reply", response.text) if isinstance(data, dict) else response.text
+    )
+    if isinstance(reply, str) and reply.strip():
+        return reply
+    raise DebugUnavailable("The Camber agent returned no analysis.")
 
 
-async def llm_debug(summary: str) -> str:
-    """Primary entry point: Performs local RAG + local inference with Camber Cloud fallback."""
-    runbooks = _get_relevant_runbooks(summary)
+async def llm_debug(summary: dict | str) -> str:
+    """Analyze the summary in LM Studio with optional Camber fallback."""
+    if isinstance(summary, str):
+        summary_text = query = summary
+    else:
+        summary_text = json.dumps(summary, indent=2)
+        query = json.dumps(
+            {
+                key: summary[key]
+                for key in (
+                    "actionable_issues",
+                    "disk",
+                    "memory",
+                    "docker",
+                    "network",
+                    "cpu",
+                )
+                if key in summary
+            }
+        )
+    runbooks = await asyncio.to_thread(_get_relevant_runbooks, query)
+    prompt = _build_prompt(summary_text, runbooks)
 
     try:
-        return await _call_local_lm_studio(summary, runbooks)
-    except Exception as local_err:
-        print(f"[WARN] Local LM Studio failed ({local_err}).")
+        return await _call_local_lm_studio(prompt)
+    except (OpenAIError, DebugUnavailable, ValueError) as error:
+        logger.warning("LM Studio analysis failed (%s)", type(error).__name__)
+        if not CAMBER_API_KEY:
+            raise DebugUnavailable(
+                "LM Studio could not provide an analysis. Check its server and model settings."
+            ) from error
 
-        if CAMBER_API_KEY:
-            print("[INFO] Falling back to Camber Cloud Agent...")
-            return await _call_camber_agent(summary)
-
-        raise RuntimeError("Both Local LM Studio and Camber Cloud endpoints were unreachable.")
-
-
-if __name__ == '__main__':
-    import asyncio
-
-
-    async def test():
-        test_summary = "CPU 90%, RAM almost full, docker unhealthy exit code 137"
-        result = await llm_debug(test_summary)
-        print(result)
-
-
-    asyncio.run(test())
+    try:
+        return await _call_camber_agent(
+            _build_prompt(summary_text, "No runbooks supplied.")
+        )
+    except (httpx.HTTPError, ValueError, DebugUnavailable) as error:
+        logger.warning("Camber analysis failed (%s)", type(error).__name__)
+        raise DebugUnavailable(
+            "Neither LM Studio nor Camber could provide an analysis."
+        ) from error

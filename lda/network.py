@@ -1,42 +1,38 @@
 import asyncio
-import asyncio.subprocess
+import subprocess
+
 from lda.commands import Commands
 
-async def _run_command_async(command_list):
-    command_name = command_list[0]
+
+async def _run_command_async(command):
     try:
-        process = await  asyncio.create_subprocess_exec(
-            *command_list, 
-            stdout=asyncio.subprocess.DEVNULL,
-            stderr=asyncio.subprocess.DEVNULL,
+        result = await asyncio.to_thread(
+            subprocess.run,
+            command,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=3,
         )
-        await process.wait()
-        
-        if process.returncode ==0:
-            return 'OK'
-        else:
-            return f"Failed (Exit code {process.returncode})"
+    except subprocess.TimeoutExpired:
+        return "Failed (Timed out)"
     except FileNotFoundError:
-        return f"Failed (Command not found: '{command_name}')"
-    except Exception as e:
-        return f"Failed (Unexpected error: {type(e).__name__})"
-    
-        
+        return f"Failed (Command not found: '{command[0]}')"
+    except OSError as error:
+        return f"Failed ({error.strerror})"
+
+    if result.returncode == 0:
+        return "OK"
+    return f"Failed (Exit code {result.returncode})"
+
+
 async def check_dns():
     return await _run_command_async(Commands.DNS_GOOGLE)
-    
+
+
 async def ping_test():
     return await _run_command_async(Commands.PING_GOOGLE)
-        
-    
+
+
 async def network_info():
-    dns_status, ping_status = await asyncio.gather(
-        check_dns(),
-        ping_test(),
-    )
-    
-    return {
-        "dns": dns_status,
-        "ping_google": ping_status,
-    }
-    
+    dns_status, ping_status = await asyncio.gather(check_dns(), ping_test())
+    return {"dns": dns_status, "ping_google": ping_status}

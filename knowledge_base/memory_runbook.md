@@ -6,5 +6,5 @@
 * **Resolution Steps:**
   1. Find top memory-consuming processes: `ps aux --sort=-%mem | head -n 10`
   2. Check memory usage breakdown: `free -h`
-  3. Clear OS page cache (safe temporary relief): `sudo sysctl -w vm.drop_caches=3`
+  3. Check for sustained swap activity with `vmstat 1 5`. Review the `si` and `so` columns on the interval samples.
   4. Identify memory leaks in custom background workers or Django/FastAPI processes.

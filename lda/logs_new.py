@@ -1,49 +1,53 @@
+import re
+
 from lda.commands import ActionableKeywords
+
+ISSUE_DETAILS = {
+    "permission": ("Permission issue", "Check file ownership and permissions"),
+    "dns": ("DNS resolution failed", "Check /etc/resolv.conf or systemd-resolved"),
+    "service": ("Service failed", "Check systemctl status <service>"),
+    "disk": (
+        "Filesystem issue",
+        "Check disk and inode usage with df -h and df -i. Review mount options with findmnt.",
+    ),
+    "network": (
+        "Network connectivity issue",
+        "Check local interfaces and routes with ip link and ip route",
+    ),
+}
+
 
 def classify_log(logs):
     actionable = []
-    ignored = {'Non_actionable':[], 'Not_matched':[]}
-    
+    ignored = {"Non_actionable": [], "Not_matched": []}
+
     for log in logs:
-        if any(k in log for k in ActionableKeywords.NON_ACTIONABLE_KEYWORDS):
-            ignored['Non_actionable'].append(log)
-            continue
-        
-        matched = False
-        
         for issue_type, patterns in ActionableKeywords.ACTIONABLE_PATTERNS.items():
-            if any(p in log for p in patterns):
-                actionable.append({
-                    "type":issue_type,
-                    "log": log
-                })
-                
-                matched = True
+            if any(re.search(pattern, log, re.IGNORECASE) for pattern in patterns):
+                actionable.append({"type": issue_type, "log": log})
                 break
-        if not matched:
-            ignored['Not_matched'].append(log)
+        else:
+            lower_log = log.lower()
+            if any(
+                keyword in lower_log
+                for keyword in ActionableKeywords.NON_ACTIONABLE_KEYWORDS
+            ):
+                ignored["Non_actionable"].append(log)
+            else:
+                ignored["Not_matched"].append(log)
+
     return actionable, ignored
+
 
 def extract_actionable_issues(actionable_logs):
     issues = []
     for item in actionable_logs:
-        if item["type"] == "permission":
-            issues.append({
-                "error":"Permission issue",
+        error, suggested_action = ISSUE_DETAILS[item["type"]]
+        issues.append(
+            {
+                "error": error,
                 "details": item["log"],
-                "suggested_action": "Check file ownership and permissions"
-            })
-        elif item["type"] == "dns":
-            issues.append({
-                "error": "DNS resolution failed",
-                "details": item["log"],
-                "suggested_action": "Check /etc/resolv.conf or systemd-resolved"
-            })
-        elif item["type"] == "service":
-            issues.append({
-                "error": "Service failed",
-                "details": item["log"],
-                "suggested_action": "Check systemctl status <service>"
-            })
-            
+                "suggested_action": suggested_action,
+            }
+        )
     return issues

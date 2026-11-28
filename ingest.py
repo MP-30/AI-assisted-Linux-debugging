@@ -1,40 +1,48 @@
-import os
+import sys
+
 import chromadb
+from chromadb.errors import ChromaError
+
+from lda.runbooks import CHROMA_DB_DIR, RUNBOOKS_COLLECTION, RUNBOOKS_DIR
 
 
 def ingest_runbooks():
-    """Reads markdown runbooks and indexes them into local ChromaDB."""
-    client = chromadb.PersistentClient(path="./chroma_db")
-    collection = client.get_or_create_collection(name="linux_runbooks")
+    """Synchronize the runbook collection with the Markdown files on disk."""
+    if not RUNBOOKS_DIR.is_dir():
+        raise FileNotFoundError(f"Runbook directory not found: {RUNBOOKS_DIR}")
 
-    kb_dir = "./knowledge_base"
-    if not os.path.exists(kb_dir):
-        print(f"Error: '{kb_dir}' directory not found.")
-        return
+    documents = {}
+    for path in sorted(RUNBOOKS_DIR.glob("*.md")):
+        text = path.read_text(encoding="utf-8").strip()
+        if text:
+            documents[path.name] = text
 
-    documents = []
-    ids = []
-    metadatas = []
-
-    for idx, filename in enumerate(os.listdir(kb_dir)):
-        if filename.endswith(".md"):
-            filepath = os.path.join(kb_dir, filename)
-            with open(filepath, "r", encoding="utf-8") as f:
-                content = f.read()
-                documents.append(content)
-                ids.append(f"runbook_{idx}")
-                metadatas.append({"filename": filename})
+    client = chromadb.PersistentClient(path=str(CHROMA_DB_DIR))
+    collection = client.get_or_create_collection(name=RUNBOOKS_COLLECTION)
+    existing_ids = set(collection.get(include=[])["ids"])
 
     if documents:
-        collection.add(
-            documents=documents,
-            ids=ids,
-            metadatas=metadatas
+        collection.upsert(
+            ids=list(documents),
+            documents=list(documents.values()),
+            metadatas=[{"filename": filename} for filename in documents],
         )
-        print(f"Successfully indexed {len(documents)} runbooks into ChromaDB!")
-    else:
-        print("No .md files found in knowledge_base/")
+
+    stale_ids = existing_ids.difference(documents)
+    if stale_ids:
+        collection.delete(ids=sorted(stale_ids))
+    return len(documents)
+
+
+def main():
+    try:
+        count = ingest_runbooks()
+    except (ChromaError, OSError, RuntimeError, ValueError) as error:
+        print(f"Could not index runbooks: {error}", file=sys.stderr)
+        return 1
+    print(f"Indexed {count} runbook(s).")
+    return 0
 
 
 if __name__ == "__main__":
-    ingest_runbooks()
+    sys.exit(main())

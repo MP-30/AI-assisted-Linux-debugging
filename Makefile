@@ -1,7 +1,9 @@
 # Define the default shell
 SHELL := /bin/bash
+cmd ?= summary
+COMMAND ?= $(cmd)
 
-.PHONY: help install dev run clean format lint
+.PHONY: help install run cli ingest test clean format lint
 
 ## help: Show this help message
 help:
@@ -12,24 +14,31 @@ help:
 
 ## install: Install all project dependencies using uv
 install:
-	uv sync
+	uv sync --locked
 
-## run: Run the production FastAPI server
+## run: Run the local FastAPI development server
 run:
-	uv run uvicorn main:app --reload
+	uv run --locked uvicorn main:app --reload
 
-## cli: Run the CLI tool through uv (make cli cmd=summary|debug)
-cmd ?= summary
+## cli: Print the summary by default or pass COMMAND=debug
 cli:
-	uv run python cli.py $(cmd)
+	uv run --locked python cli.py $(COMMAND)
 
-## format: Format the codebase using uv's built-in ruff formatter
+## ingest: Rebuild the runbook index from Markdown files
+ingest:
+	uv run --locked python ingest.py
+
+## test: Run the project tests
+test:
+	uv run --locked python -m unittest discover -s tests
+
+## format: Format the codebase with Ruff
 format:
-	uv run ruff format .
+	uv run --locked ruff format .
 
-## lint: Lint the codebase using uv's built-in ruff linter
+## lint: Lint the codebase with Ruff
 lint:
-	uv run ruff check .
+	uv run --locked ruff check .
 
 ## clean: Remove cached Python and build directories
 clean:

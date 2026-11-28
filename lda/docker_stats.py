@@ -1,27 +1,22 @@
-import docker
 import asyncio
+from contextlib import closing
+
+import docker
+from requests import RequestException
 
 
 def _get_docker_data():
     try:
-        client = docker.from_env()
-        containers = client.containers.list()
-        if len(containers) > 0:
-            return {
-                "running_containers" : len(containers),
-                "status": "running",
-            }
-        elif len(containers) == 0:
-            return {
-                "running_containers" : len(containers),
-                "status": "0 conrainers running",
-            }
-    except Exception:
-        return {
-            "running_containers": 0,
-            "status": "not running"
-        }
+        with closing(docker.from_env(timeout=3)) as client:
+            running = len(client.containers.list())
+    except (docker.errors.DockerException, RequestException):
+        return {"running_containers": 0, "status": "unavailable"}
+
+    return {
+        "running_containers": running,
+        "status": "running" if running else "0 containers running",
+    }
+
 
 async def docker_info():
-    loop = asyncio.get_event_loop()
-    return await loop.run_in_executor(None, _get_docker_data)
+    return await asyncio.to_thread(_get_docker_data)

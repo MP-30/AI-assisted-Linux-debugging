@@ -1,7 +1,7 @@
 [project]
 name = "linux-debug-assistant"
 version = "0.1.0"
-description = "Add your description here"
+description = "Collect Linux diagnostics and analyze them with a runbook-assisted language model."
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [

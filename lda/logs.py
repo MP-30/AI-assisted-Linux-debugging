@@ -1,32 +1,47 @@
 import asyncio
-import asyncio.subprocess
+import os
+import subprocess
+
 from lda.commands import Commands
+
+
+class JournalUnavailable(RuntimeError):
+    pass
 
 
 async def journal_errors():
     try:
-        process = await asyncio.create_subprocess_exec(
-            *Commands.JOURNAL_ERRORS,
-            stdout=asyncio.subprocess.PIPE, 
-            stderr=asyncio.subprocess.PIPE, 
+        result = await asyncio.to_thread(
+            subprocess.run,
+            Commands.JOURNAL_ERRORS,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env={**os.environ, "LC_ALL": "C"},
+            timeout=3,
         )
-        stdout, stderr = await process.communicate()
-        
-        if process.returncode != 0:
-            error_message = stderr.decode().strip()
-            return [f"Could not read logs: Subprocess failed. Error: {error_message[:100]}..."]
+    except FileNotFoundError as error:
+        raise JournalUnavailable("journalctl command not found") from error
+    except subprocess.TimeoutExpired as error:
+        raise JournalUnavailable("journalctl timed out") from error
+    except OSError as error:
+        raise JournalUnavailable(
+            f"Could not run journalctl ({error.strerror})"
+        ) from error
 
-        output = stdout.decode().strip()
-        lines = output.split('\n')
-        
-        return lines[-10:]
-    
-    except FileNotFoundError:
-        return ["Could not read logs: 'journalctl' command not found"]
-    
-    except Exception as e:
-        return [f"Could not read logs: Unexcepteed internal error: {e}"]        
-        
+    logs = [
+        line
+        for line in result.stdout.splitlines()
+        if line and line != "-- No entries --"
+    ]
+    detail = result.stderr.strip().splitlines()
+    if result.returncode or (not logs and detail):
+        message = (
+            detail[-1][:200]
+            if detail
+            else f"journalctl exited with code {result.returncode}"
+        )
+        raise JournalUnavailable(message)
 
-    
-    
+    return logs

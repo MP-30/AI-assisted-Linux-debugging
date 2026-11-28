@@ -1,27 +1,50 @@
+import asyncio
+
 from .cpu import cpu_info
-from .memory import memory_info
 from .disk import disk_info
+from .docker_stats import docker_info
+from .logs import JournalUnavailable, journal_errors
+from .logs_new import classify_log, extract_actionable_issues
+from .memory import memory_info
 from .network import network_info
 from .processes import top_processes
-from .docker_stats import docker_info
-from .logs import journal_errors as old_journal_errors
-from .logs_new import classify_log,extract_actionable_issues
+
+
+async def _journal_summary():
+    try:
+        logs = await journal_errors()
+    except JournalUnavailable as error:
+        return [], {"Non_actionable": [], "Not_matched": []}, str(error)
+
+    matches, ignored = classify_log(logs)
+    return extract_actionable_issues(matches), ignored, None
+
 
 async def full_summary():
-    raw_logs = await old_journal_errors()
-    actionable_logs, ignored_logs = classify_log(raw_logs)
-    issues = extract_actionable_issues(actionable_logs)
-    count = len(ignored_logs['Non_actionable']) + len(ignored_logs['Not_matched'])
-    return{
-        "cpu": await cpu_info(),
-        "memory": await memory_info(),
-        "disk": await disk_info(),
-        "network": await network_info(),
-        "top_process": await top_processes(3),
-        "docker": await docker_info(),
-        # "errors": await journal_errors(),
-        "health": "degraded" if issues else "healthy",
+    cpu, memory, disk, network, processes, docker, journal = await asyncio.gather(
+        cpu_info(),
+        memory_info(),
+        disk_info(),
+        network_info(),
+        top_processes(3),
+        docker_info(),
+        _journal_summary(),
+    )
+    issues, ignored, journal_error = journal
+    health = "degraded" if issues else "healthy"
+    if journal_error is not None:
+        health = "unknown"
+
+    return {
+        "cpu": cpu,
+        "memory": memory,
+        "disk": disk,
+        "network": network,
+        "top_process": processes,
+        "docker": docker,
+        "health": health,
         "actionable_issues": issues,
-        "ignored_error_count": count,
-        "ignored_error": ignored_logs
+        "ignored_error_count": sum(map(len, ignored.values())),
+        "ignored_error": ignored,
+        "journal_error": journal_error,
     }

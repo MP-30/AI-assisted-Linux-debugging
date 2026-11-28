@@ -1,17 +1,32 @@
 import argparse
 import asyncio
 import json
+import sys
+
+from lda.llm import DebugUnavailable, llm_debug
 from lda.summary import full_summary
-from lda.llm import llm_debug
 
-parser = argparse.ArgumentParser()
-parser.add_argument("command", choices=["summary", "debug"])
 
-args = parser.parse_args()
+async def run_command(command):
+    summary = await full_summary()
+    if command == "summary":
+        print(json.dumps(summary, indent=2))
+        return 0
 
-if args.command == 'summary':
-    print(json.dumps(asyncio.run(full_summary()), indent=4))
+    try:
+        print(await llm_debug(summary))
+    except DebugUnavailable as error:
+        print(str(error), file=sys.stderr)
+        return 1
+    return 0
 
-elif args.command == "debug":
-    summary = asyncio.run(full_summary())
-    print(asyncio.run(llm_debug(json.dumps(summary))))
+
+def main():
+    parser = argparse.ArgumentParser(description="Inspect or diagnose this Linux host.")
+    parser.add_argument("command", choices=["summary", "debug"])
+    args = parser.parse_args()
+    return asyncio.run(run_command(args.command))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -2,6 +2,10 @@
 
 Linux Debug Assistant is a FastAPI service and CLI that collects CPU, memory, disk, network, process, Docker, and system journal information from a Linux host. It uses local Markdown runbooks to give a chat model context for its troubleshooting recommendations.
 
+## Project status
+
+The CLI and API collect host diagnostics, classify journal errors, and retrieve troubleshooting runbooks from ChromaDB. The regression suite covers the CLI, the API, journal handling, and model fallback using mocked model responses. The next milestone is a repeatable diagnosis with a local LM Studio model. See the [roadmap](#roadmap).
+
 ## How it works
 
 ```mermaid
@@ -24,7 +28,8 @@ The summary collects host metrics and scans recent error-level journal entries. 
 - [uv](https://docs.astral.sh/uv/) for dependency management
 - `journalctl`, `getent`, and `ping` for journal and network checks
 - [LM Studio](https://lmstudio.ai/) for local AI diagnosis
-- Access to the journal and Docker socket to collect data from those services
+- Journal read permissions for journal triage and Docker socket access for container counts
+- `make` if you want to use the [Make shortcuts](#make-shortcuts)
 
 ## Setup
 
@@ -111,3 +116,10 @@ The exporter exposes `system_cpu_usage_percent` and `system_memory_usage_percent
 - `lda/llm.py` retrieves runbooks and calls the configured model provider.
 - `ingest.py` indexes `knowledge_base/` into `chroma_db/`.
 - `tests/` contains regression tests for the API, CLI, model fallback, and journal handling.
+
+## Roadmap
+
+1. **Build a reproducible disk-space demo.** Save a synthetic incident with `disk.used_percent` set to `99` and a journal entry containing `No space left on device`. Add a small replay command that runs the fixture through the same classification and diagnosis code as live data. Record a local LM Studio run that cites the disk evidence and suggests read-only checks such as `df -h` and `df -i`. The demo should work without filling the host disk or sending host logs to a cloud provider.
+2. **Show which runbooks informed the diagnosis.** Return the retrieved filenames alongside the analysis in the CLI and API, and ask the model to distinguish observed evidence from possible causes. Verify that the disk incident lists `disk_runbook.md` and that diagnosis still works with an empty index.
+3. **Automate checks on pull requests.** Add a Linux workflow that runs `uv sync --locked`, `make test`, and `make lint`. Add a Chroma regression test that uses a temporary index and fixed test embeddings to verify repeat ingestion, updates, and deletions without downloading an embedding model.
+4. **Add one finding based on metrics.** Start with a configurable disk-usage threshold. Report the observed usage and threshold in the finding, and test that the disk alert works when journal data is unavailable. Keep the journal assessment visible as its own signal.

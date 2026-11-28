@@ -1,0 +1,107 @@
+# Linux Debug Assistant design
+
+Linux Debug Assistant inspects a Linux host on demand. It gives operators a structured snapshot through a CLI or FastAPI and can use a language model to explain likely causes and suggest diagnostic checks. See the [README](README.md) for setup and usage.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    Operator["Operator"] --> CLI["CLI<br/>cli.py"]
+    Operator --> API["FastAPI<br/>main.py"]
+    CLI --> Summary["Shared snapshot collector<br/>lda/summary.py"]
+    API --> Summary
+    Summary --> Metrics["CPU, memory, disk and processes<br/>psutil"]
+    Summary --> Probes["Network and Docker probes"]
+    Summary --> Journal["System journal and log triage"]
+    Summary -->|"Snapshot for a debug request"| Analysis["Diagnosis<br/>lda/llm.py"]
+
+    Runbooks["Markdown runbooks<br/>knowledge_base/"] --> Ingest["Index synchronization<br/>ingest.py"]
+    Ingest --> Index["Local Chroma collection<br/>linux_runbooks"]
+    Analysis -->|"Retrieve up to two documents"| Index
+    Analysis -->|"Snapshot and runbook text"| LocalModel["LM Studio"]
+    Analysis -.->|"Snapshot on configured fallback"| Camber["Camber Cloud"]
+
+    Exporter["Prometheus exporter<br/>lda/exporter.py"] -->|"Samples CPU and memory separately"| Metrics
+    Prometheus["Prometheus"] -->|"Scrapes metrics endpoint"| Exporter
+```
+
+The CLI and API call the same collector and diagnosis functions. Each request takes a fresh snapshot. The Prometheus exporter runs independently and exposes two gauges for CPU and memory. The exporter and FastAPI both use port 8000 by default, so assign one a different port when running both.
+
+## Snapshot and health assessment
+
+[The snapshot collector](lda/summary.py) schedules collectors together with `asyncio.gather()`. CPU sampling, process sampling, the Docker SDK, and subprocess calls run in worker threads. Memory and root filesystem measurements are short synchronous reads from `psutil`.
+
+| Fields | What they describe |
+|---|---|
+| `cpu`, `memory`, `disk` | CPU use, load, core count, RAM, swap, and root filesystem usage |
+| `network`, `docker`, `top_process` | DNS and ping results, Docker running count and availability, and up to three processes by sampled CPU usage |
+| `health`, `journal_error` | Journal triage result and any journal read error |
+| `actionable_issues`, `ignored_error`, `ignored_error_count` | Matched journal events, skipped or unmatched lines, and their combined ignored count |
+
+Journal triage reads up to ten recent entries at error priority or higher. Case-insensitive rules recognize permission, DNS, service, disk, and network issues. Each actionable issue includes an error label, the original line, and a suggested check.
+
+```mermaid
+flowchart TD
+    Read["Read recent journal errors"] --> Available{"Journal readable?"}
+    Available -->|"No"| Unknown["health = unknown<br/>Include journal_error"]
+    Available -->|"Yes"| Classify["Classify entries"]
+    Classify --> Match{"Actionable issue found?"}
+    Match -->|"Yes"| Degraded["health = degraded"]
+    Match -->|"No"| Healthy["health = healthy"]
+```
+
+Health describes the sampled journal. CPU, memory, disk, network, and Docker observations remain available as separate fields for diagnosis. The journal and network subprocess calls have three-second timeouts. Docker client failures appear as `status: "unavailable"`.
+
+## Runbook index
+
+[Ingestion](ingest.py) scans `knowledge_base/` for nonempty Markdown files. Each file is one document in the `linux_runbooks` collection under `chroma_db/`. The filename serves as both the document ID and stored metadata. An ingestion run upserts the current files before removing IDs that are absent from the directory. This supports repeat runs, edits, renames, and removals.
+
+For diagnosis, the retrieval query prioritizes actionable issues and selected disk, memory, Docker, network, and CPU fields. Chroma returns up to two documents. A missing, empty, or unavailable index still allows the model to receive the snapshot.
+
+## Diagnosis request
+
+```mermaid
+sequenceDiagram
+    actor Operator
+    participant Entry as CLI or FastAPI
+    participant Collector as Snapshot collector
+    participant Debug as Diagnosis pipeline
+    participant Index as ChromaDB
+    participant Local as LM Studio
+    participant Cloud as Camber Cloud
+
+    Operator->>Entry: Request a diagnosis
+    Entry->>Collector: Collect current snapshot
+    Collector-->>Entry: Metrics and journal triage
+    Entry->>Debug: Analyze snapshot
+    Debug->>Index: Search runbooks with selected signals
+    Index-->>Debug: Up to two documents when available
+    Debug->>Local: Send snapshot and retrieved text
+
+    alt LM Studio returns an analysis
+        Local-->>Debug: Analysis
+        Debug-->>Entry: Analysis text
+    else LM Studio fails and Camber is configured
+        Debug->>Cloud: Send snapshot
+        alt Camber returns an analysis
+            Cloud-->>Debug: Analysis
+            Debug-->>Entry: Analysis text
+        else Camber fails
+            Debug-->>Entry: Diagnosis unavailable
+        end
+    else LM Studio fails with no Camber key
+        Debug-->>Entry: Diagnosis unavailable
+    end
+
+    Entry-->>Operator: Analysis or provider error
+```
+
+`GET /summary` returns the snapshot as JSON. `GET /debug` returns `{"analysis": "..."}` or a 503 response on provider failure. The CLI prints equivalent results and uses exit code 1 for a provider failure. Each provider client uses a 30-second HTTP timeout configuration.
+
+The LM Studio prompt contains the full snapshot, including sampled journal details, and the retrieved runbook text. With `CAMBER_API_KEY` set, the fallback receives the snapshot if LM Studio fails. Runbook text stays on the LM Studio path. The application returns recommendations for the operator to review and execute. The FastAPI application exposes diagnostic endpoints without application-level authentication, and the documented server command binds to localhost.
+
+## Testing and evolution
+
+The [regression tests](tests/test_diagnostics.py) exercise journal triage, CLI output, the FastAPI response contract, and provider fallback using mocks. Run `make test` and `make lint` for local verification.
+
+The first planned change is a replayable disk-space incident. Feed a synthetic journal line through the existing classifier, assemble the corresponding snapshot, and pass it to the same diagnosis function as a live run. Capture output from a local LM Studio model. The [roadmap](README.md#roadmap) outlines follow-up work on runbook sources, automated checks, and findings based on metrics.

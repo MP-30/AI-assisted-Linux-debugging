@@ -16,7 +16,7 @@ flowchart LR
     Summary -->|"Snapshot for a debug request"| Analysis["Diagnosis<br/>lda/llm.py"]
 
     Runbooks["Markdown runbooks<br/>knowledge_base/"] --> Ingest["Index synchronization<br/>ingest.py"]
-    Ingest --> Index["Local Chroma collection<br/>linux_runbooks"]
+    Ingest --> Index["PostgreSQL pgvector table<br/>linux_runbooks"]
     Analysis -->|"Retrieve up to two documents"| Index
     Analysis -->|"Snapshot and runbook text"| LocalModel["LM Studio"]
     Analysis -.->|"Snapshot on configured fallback"| Camber["Camber Cloud"]
@@ -54,9 +54,9 @@ Health describes the sampled journal. CPU, memory, disk, network, and Docker obs
 
 ## Runbook index
 
-[Ingestion](ingest.py) scans `knowledge_base/` for nonempty Markdown files. Each file is one document in the `linux_runbooks` collection under `chroma_db/`. The filename serves as both the document ID and stored metadata. An ingestion run upserts the current files before removing IDs that are absent from the directory. This supports repeat runs, edits, renames, and removals.
+[Ingestion](ingest.py) scans `knowledge_base/` for nonempty Markdown files. Each file is one document in the `linux_runbooks` table, keyed by filename and stored alongside its 384-dimensional MiniLM embedding. An ingestion run upserts the current files before removing IDs that are absent from the directory. This supports repeat runs, edits, renames, and removals.
 
-For diagnosis, the retrieval query prioritizes actionable issues and selected disk, memory, Docker, network, and CPU fields. Chroma returns up to two documents. A missing, empty, or unavailable index still allows the model to receive the snapshot.
+For diagnosis, the retrieval query prioritizes actionable issues and selected disk, memory, Docker, network, and CPU fields. A pgvector cosine-distance query returns up to two documents. A missing, empty, or unavailable index still allows the model to receive the snapshot.
 
 ## Diagnosis request
 
@@ -66,7 +66,7 @@ sequenceDiagram
     participant Entry as CLI or FastAPI
     participant Collector as Snapshot collector
     participant Debug as Diagnosis pipeline
-    participant Index as ChromaDB
+    participant Index as PostgreSQL
     participant Local as LM Studio
     participant Cloud as Camber Cloud
 

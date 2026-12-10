@@ -4,9 +4,40 @@ services:
     image: linux-debug-assistant
     # Linux host networking lets the app reach LM Studio on host loopback.
     network_mode: host
+    depends_on:
+      pgvector:
+        condition: service_healthy
+    volumes:
+      - embedding_cache:/home/assistant/.cache/fastembed
     environment:
+      PGHOST: 127.0.0.1
+      PGPORT: ${PGPORT:-5433}
+      PGUSER: ${PGUSER:-assistant}
+      PGDATABASE: ${PGDATABASE:-linux_debug}
+      PGPASSWORD: ${PGPASSWORD:-assistant}
       LM_STUDIO_URL: ${LM_STUDIO_URL:-http://127.0.0.1:1234/v1}
+      LM_STUDIO_TIMEOUT_SECONDS: ${LM_STUDIO_TIMEOUT_SECONDS:-180}
       LM_STUDIO_MODEL: ${LM_STUDIO_MODEL:-google/gemma-3-1b}
       CAMBER_API_KEY: ${CAMBER_API_KEY:-}
       CAMBER_AGENT_TAG: ${CAMBER_AGENT_TAG:-@username.linux_debugger}
     command: ["uvicorn", "main:app", "--host", "127.0.0.1", "--port", "8000"]
+
+  pgvector:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: ${PGUSER:-assistant}
+      POSTGRES_DB: ${PGDATABASE:-linux_debug}
+      POSTGRES_PASSWORD: ${PGPASSWORD:-assistant}
+    ports:
+      - "127.0.0.1:${PGPORT:-5433}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", 'pg_isready -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"']
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  pgdata:
+  embedding_cache:

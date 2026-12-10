@@ -14,7 +14,7 @@ ENV PATH="/app/.venv/bin:${PATH}" \
     PYTHONUNBUFFERED=1
 
 RUN useradd --create-home assistant \
-    && install -d -o assistant -g assistant /app/chroma_db
+    && install -d -o assistant -g assistant /home/assistant/.cache /home/assistant/.cache/fastembed
 COPY main.py cli.py ingest.py ./
 COPY lda/ ./lda/
 COPY knowledge_base/ ./knowledge_base/

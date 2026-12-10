@@ -4,7 +4,7 @@ Linux Debug Assistant is a FastAPI service and CLI that collects CPU, memory, di
 
 ## Project status
 
-The CLI and API collect host diagnostics, classify journal errors, and retrieve troubleshooting runbooks from pgvector. The regression suite covers the CLI, the API, journal handling, and model fallback using mocked model responses. The next milestone is a repeatable diagnosis with a local LM Studio model. See the [roadmap](#roadmap).
+The `lm-studio` branch runs the diagnostic API with PostgreSQL 16, pgvector, and a chat model served on the Linux host. The `lm-studio-v1` tag marks the tested local-model version. Use `git show lm-studio-v1` to inspect it. The live container test returned HTTP 200 from `/debug` with cloud fallback disabled. Local diagnosis requires no OpenAI API key.
 
 ## How it works
 
@@ -45,11 +45,35 @@ The API listens on <http://127.0.0.1:8000> by default. Interactive documentation
 
 ### Docker Compose on Linux
 
+Start LM Studio on the **host**. On first setup, install the chat model with `lms get google/gemma-3-1b` if it is missing from `lms ls`.
+
+```sh
+lms server start --port 1234
+lms server status
+lms ps
+```
+
+If Gemma is absent from `lms ps`, load the installed model:
+
+```sh
+lms load gemma-3-1b --identifier google/gemma-3-1b --context-length 8192
+```
+
+From the project directory, start the services and index the bundled runbooks. For local-only diagnosis, leave `CAMBER_API_KEY` unset in both the shell and `.env`.
+
 ```sh
 docker compose up -d --build
 docker compose exec linux-debug-assistant python ingest.py
 curl http://127.0.0.1:8000/summary
 ```
+
+To test the full diagnosis path from inside the running container:
+
+```sh
+docker compose exec -T linux-debug-assistant python -c 'import json, urllib.request; print(json.load(urllib.request.urlopen("http://127.0.0.1:8000/debug", timeout=210))["analysis"])'
+```
+
+The verified request took about 84 seconds on the development machine. If the endpoint returns HTTP 503, check `lms ps` and `docker compose logs --tail 30 linux-debug-assistant`. An `APITimeoutError` indicates that the model request exceeded its configured timeout. To stop the stack, run `docker compose down` and `lms server stop`.
 
 The app reaches host LM Studio on port 1234 and PostgreSQL on loopback port 5433. Set `PGPORT`, `PGDATABASE`, `PGUSER`, and `PGPASSWORD` in `.env` to override the local development defaults (5433, linux_debug, assistant, assistant). Choose the database credentials before the first startup. Compose persists the database and the embedding model cache in named volumes. Rebuild the app and rerun ingestion after changing the bundled Markdown files. Existing installations can regenerate the index from those files.
 

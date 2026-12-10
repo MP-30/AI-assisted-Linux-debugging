@@ -27,6 +27,10 @@ flowchart LR
 
 The CLI and API call the same collector and diagnosis functions. Each request takes a fresh snapshot. The Prometheus exporter runs independently and exposes two gauges for CPU and memory. The exporter and FastAPI both use port 8000 by default, so assign one a different port when running both.
 
+### Linux Compose deployment
+
+The API uses Linux host networking and binds to `127.0.0.1:8000`. This lets its client reach host LM Studio on loopback port 1234. PostgreSQL 16 runs in a separate container and publishes its database port on `127.0.0.1:5433` by default. Compose waits for the database health check before starting the API. Host networking shares the network namespace only. Process, filesystem, Docker socket, and journal visibility depend on the container configuration.
+
 ## Snapshot and health assessment
 
 [The snapshot collector](lda/summary.py) schedules collectors together with `asyncio.gather()`. CPU sampling, process sampling, the Docker SDK, and subprocess calls run in worker threads. Memory and root filesystem measurements are short synchronous reads from `psutil`.
@@ -54,7 +58,7 @@ Health describes the sampled journal. CPU, memory, disk, network, and Docker obs
 
 ## Runbook index
 
-[Ingestion](ingest.py) scans `knowledge_base/` for nonempty Markdown files. Each file is one document in the `linux_runbooks` table, keyed by filename and stored alongside its 384-dimensional MiniLM embedding. An ingestion run upserts the current files before removing IDs that are absent from the directory. This supports repeat runs, edits, renames, and removals.
+[Ingestion](ingest.py) scans `knowledge_base/` for nonempty Markdown files. Each file is one document in the `linux_runbooks` table, keyed by filename and stored alongside its 384-dimensional MiniLM embedding. An ingestion run upserts the current files before removing IDs that are absent from the directory. The upserts and deletions commit in one transaction. A transaction-scoped PostgreSQL advisory lock serializes ingestion writers. Compose stores database rows and cached FastEmbed model files in separate named volumes.
 
 For diagnosis, the retrieval query prioritizes actionable issues and selected disk, memory, Docker, network, and CPU fields. A pgvector cosine-distance query returns up to two documents. A missing, empty, or unavailable index still allows the model to receive the snapshot.
 
@@ -96,12 +100,12 @@ sequenceDiagram
     Entry-->>Operator: Analysis or provider error
 ```
 
-`GET /summary` returns the snapshot as JSON. `GET /debug` returns `{"analysis": "..."}` or a 503 response on provider failure. The CLI prints equivalent results and uses exit code 1 for a provider failure. Each provider client uses a 30-second HTTP timeout configuration.
+`GET /summary` returns the snapshot as JSON. `GET /debug` returns `{"analysis": "..."}` or a 503 response on provider failure. The CLI prints equivalent results and uses exit code 1 for a provider failure. The LM Studio client uses `LM_STUDIO_TIMEOUT_SECONDS` (180 seconds by default) with retries disabled. The Camber HTTP client uses a 30-second timeout.
 
 The LM Studio prompt contains the full snapshot, including sampled journal details, and the retrieved runbook text. With `CAMBER_API_KEY` set, the fallback receives the snapshot if LM Studio fails. Runbook text stays on the LM Studio path. The application returns recommendations for the operator to review and execute. The FastAPI application exposes diagnostic endpoints without application-level authentication, and the documented server command binds to localhost.
 
 ## Testing and evolution
 
-The [regression tests](tests/test_diagnostics.py) exercise journal triage, CLI output, the FastAPI response contract, and provider fallback using mocks. Run `make test` and `make lint` for local verification.
+The [regression tests](tests/test_diagnostics.py) exercise journal triage, CLI output, the FastAPI response contract, and provider fallback using mocks. With PostgreSQL running, `TEST_PGVECTOR=1 make test` also runs the [pgvector integration test](tests/test_pgvector.py) in a temporary schema. It exercises cosine ranking and synchronization with fixed vectors. The [Compose smoke test](README.md#docker-compose-on-linux) exercises the real embedding and chat models.
 
 The first planned change is a replayable disk-space incident. Feed a synthetic journal line through the existing classifier, assemble the corresponding snapshot, and pass it to the same diagnosis function as a live run. Capture output from a local LM Studio model. The [roadmap](README.md#roadmap) outlines follow-up work on runbook sources, automated checks, and findings based on metrics.

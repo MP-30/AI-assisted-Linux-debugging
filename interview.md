@@ -5,7 +5,7 @@ Use these questions to practice explaining the project in your own words. Start 
 - [Project overview and ownership](#project-overview-and-ownership)
 - [Linux diagnostics and observability](#linux-diagnostics-and-observability)
 - [Python, concurrency, and the API](#python-concurrency-and-the-api)
-- [RAG, ChromaDB, and model providers](#rag-chromadb-and-model-providers)
+- [RAG, pgvector, and model providers](#rag-pgvector-and-model-providers)
 - [Security, reliability, and deployment](#security-reliability-and-deployment)
 - [Testing and reproducibility](#testing-and-reproducibility)
 - [Troubleshooting scenarios](#troubleshooting-scenarios)
@@ -16,7 +16,7 @@ Use these questions to practice explaining the project in your own words. Start 
 
 ### 1. Tell me about this project in 30 seconds.
 
-Linux Debug Assistant collects Linux host metrics and recent journal errors through a CLI or FastAPI. It classifies known failure patterns and retrieves relevant troubleshooting runbooks from a local ChromaDB index. LM Studio uses the snapshot and runbooks to suggest likely causes and diagnostic checks. The summary works independently of the model, and the operator reviews any recommended action.
+Linux Debug Assistant collects Linux host metrics and recent journal errors through a CLI or FastAPI. It classifies known failure patterns and retrieves relevant troubleshooting runbooks from a local pgvector index. LM Studio uses the snapshot and runbooks to suggest likely causes and diagnostic checks. The summary works independently of the model, and the operator reviews any recommended action.
 
 ### 2. What problem does it solve, and who would use it?
 
@@ -28,7 +28,7 @@ The application combines operational telemetry, rule-based log triage, and model
 
 ### 4. Walk me through the architecture.
 
-`cli.py` and `main.py` both call `full_summary()`. For a debug request, they pass the resulting dictionary to `llm_debug()`. That function retrieves local runbooks and calls LM Studio, with an optional Camber fallback. `ingest.py` synchronizes Markdown files with ChromaDB. The Prometheus exporter is a separate process. See the [architecture diagram](design.md#architecture).
+`cli.py` and `main.py` both call `full_summary()`. For a debug request, they pass the resulting dictionary to `llm_debug()`. That function retrieves local runbooks and calls LM Studio, with an optional Camber fallback. `ingest.py` synchronizes Markdown files with pgvector. The Prometheus exporter is a separate process. See the [architecture diagram](design.md#architecture).
 
 ### 5. Why offer both a CLI and an API?
 
@@ -36,7 +36,7 @@ The CLI is useful on a terminal or over SSH and can print JSON for scripts. Fast
 
 ### 6. Which parts are deterministic, and which depend on the model?
 
-Collection reads a changing host, but the journal classification rules and status mapping are deterministic for a fixed input. Chroma retrieves matches from the current index. The model generates text that can vary between runs, so evaluate whether its answer uses the evidence and proposes useful checks.
+Collection reads a changing host, but the journal classification rules and status mapping are deterministic for a fixed input. PostgreSQL ranks runbooks by cosine distance from the current index. The model generates text that can vary between runs, so evaluate whether its answer uses the evidence and proposes useful checks.
 
 ### 7. What did you personally contribute?
 
@@ -44,7 +44,7 @@ Choose changes you can point to in your own commits and explain the reason for e
 
 ### 8. What can you demonstrate today?
 
-You can show a live JSON snapshot, the FastAPI routes, runbook indexing, and the regression suite. The automated provider tests use mocks. Present a real model diagnosis as a live demo only after rehearsing it with a local model and a known incident.
+You can show a live JSON snapshot, the FastAPI routes, runbook indexing, and the regression suite. The automated provider tests use mocks. In the live test, a request from inside the app container returned HTTP 200 with cloud fallback disabled. Gemma took about 84 seconds for that request. Use the [Compose walkthrough](README.md#docker-compose-on-linux) to rehearse it.
 
 ## Linux diagnostics and observability
 
@@ -112,7 +112,7 @@ CPU sampling, network checks, Docker, and the journal can wait independently. `a
 
 ### 24. Is an `async def` inherently nonblocking? Where do threads help?
 
-Synchronous work inside a coroutine still occupies the event-loop thread until it returns. The app uses `asyncio.to_thread()` for blocking calls such as CPU sampling, Docker SDK requests, subprocess calls, process sampling, and Chroma lookup. Memory and disk readings are short synchronous calls in the current code.
+Synchronous work inside a coroutine still occupies the event-loop thread until it returns. The app uses `asyncio.to_thread()` for blocking calls such as CPU sampling, Docker SDK requests, subprocess calls, process sampling, and pgvector lookup. Memory and disk readings are short synchronous calls in the current code.
 
 ### 25. What was wrong with returning `llm_debug(summary)` directly?
 
@@ -154,7 +154,7 @@ They would document and validate response shapes, particularly nullable journal 
 
 `pyproject.toml` declares the Python version and dependencies. `uv.lock` records the resolved dependency graph, and `uv sync --locked` installs against it. Ruff is in the dev group. I would audit unused direct dependencies before removing any package and then rerun the suite from a clean install.
 
-## RAG, ChromaDB, and model providers
+## RAG, pgvector, and model providers
 
 ### 35. What is RAG, and how does this project use it?
 
@@ -166,15 +166,15 @@ The model can interpret a snapshot and explain the result in ordinary language. 
 
 ### 37. What is an embedding? What is the difference between an embedding model and a chat model?
 
-An embedding maps text to a vector used for similarity search. Chroma uses its collection embedding function to index runbooks and query them. The chat model consumes text from the summary and retrieved documents and produces the diagnosis.
+An embedding maps text to a vector used for similarity search. FastEmbed runs the same MiniLM model for ingestion and retrieval, producing 384-dimensional vectors. PostgreSQL compares them using pgvector. The chat model consumes text from the summary and retrieved documents and produces the diagnosis.
 
-### 38. Why use ChromaDB instead of a plain-text search?
+### 38. Why use pgvector instead of a plain-text search?
 
-Chroma provides persistent vector search and document metadata with little integration code. Vector retrieval can match related wording. For three runbooks, keyword search is a viable baseline and may be easier to debug. I would compare retrieval results on labeled incident examples before expanding the stack.
+PostgreSQL stores the text, filename, and embedding in one row. pgvector supplies cosine-distance search, and database transactions keep the runbooks consistent during updates. Vector retrieval can match related wording. For three runbooks, keyword search is a viable baseline and may be easier to debug. I would compare retrieval results on labeled incident examples before expanding the stack.
 
 ### 39. What does ingestion store, and why use filenames as IDs?
 
-Each nonempty Markdown file becomes one document in the `linux_runbooks` collection. Its filename serves as both the document ID and metadata. Filenames give ingestion a stable key across repeated runs and avoid depending on directory order.
+Each nonempty Markdown file becomes one row in the `linux_runbooks` table. Its filename is the primary key. Filenames give ingestion a stable key across repeated runs and avoid depending on directory order.
 
 ### 40. What happens when a runbook is added, edited, renamed, or deleted?
 
@@ -182,7 +182,7 @@ Ingestion upserts the current files and then removes index IDs absent from the s
 
 ### 41. Is ingestion atomic? What if two processes run it at the same time?
 
-The application performs separate upsert and delete operations. A failure between them can leave a stale entry until ingestion runs again. For multiple writers or stricter publication guarantees, I would serialize ingestion or build a new collection, validate it, and switch readers to the new version.
+All database changes run in one transaction. If ingestion fails midway, PostgreSQL rolls back the changes and readers can still query the previously committed runbooks. A transaction-scoped advisory lock makes concurrent ingestion jobs take turns writing.
 
 ### 42. Why store one document per runbook? When would you split it?
 
@@ -200,9 +200,9 @@ The code retrieves up to two documents to provide context without including the 
 
 Create labeled incidents with the expected runbook filenames. Measure whether the correct runbook appears among the first results, and include queries that should have no match. This helps locate retrieval failures before changing the chat model or its prompt.
 
-### 46. What happens if Chroma is missing, empty, or inaccessible?
+### 46. What happens if the pgvector table is missing, empty, or inaccessible?
 
-The lookup returns a no-runbook message, and LM Studio can still analyze the snapshot. Unexpected lookup errors are logged by type. The summary route does not need to perform a Chroma lookup.
+The lookup returns a no-runbook message, and LM Studio can still analyze the snapshot. Unexpected lookup errors are logged by type. The summary route does not need to perform a pgvector lookup.
 
 ### 47. What happens when you change the embedding model?
 
@@ -214,7 +214,7 @@ It frames the snapshot and runbooks as reference data, asks for plausible causes
 
 ### 49. Does the API return runbook citations or structured model output?
 
-The current API returns analysis text. Chroma stores filename metadata, but the application does not return it with the answer. A future response could include retrieved filenames and structured fields for evidence, hypotheses, and next checks.
+The current API returns analysis text. PostgreSQL stores the filename as the primary key, but the application does not return it with the answer. A future response could include retrieved filenames and structured fields for evidence, hypotheses, and next checks.
 
 ### 50. What does “OpenAI-compatible” mean here?
 
@@ -256,7 +256,7 @@ Run the assistant under an account with the permissions it needs and consider wh
 
 ### 59. What happens if a dependency is slow? Would you retry?
 
-Journal and network subprocesses have their own timeouts, and the model clients use 30-second HTTP timeout settings. LM Studio client retries are disabled, so the fallback can proceed after failure. For a shared service, I would set an overall request deadline and use bounded retries only for transient failures.
+Journal and network subprocesses have their own timeouts, and LM Studio has a configurable 180-second HTTP timeout. Camber uses 30 seconds. LM Studio client retries are disabled, so the fallback can proceed after failure. For a shared service, I would set an overall request deadline and use bounded retries only for transient failures.
 
 ### 60. How would you monitor the assistant itself?
 
@@ -276,9 +276,9 @@ Mocking verifies await behavior, prompt routing, and error handling with predict
 
 The API tests exercise the app through FastAPI’s test client while controlling collection and model behavior. A live integration test runs the server and hits its HTTP endpoint with the actual dependencies configured. Each answers a different question about the system.
 
-### 64. How would you test repeatable Chroma ingestion?
+### 64. How would you test repeatable pgvector ingestion?
 
-Use a temporary database and fixed embeddings to avoid network downloads. Ingest a small fixture directory twice and verify stable IDs. Then edit a file, remove another one, and check that the changed content is retrievable and the removed ID is absent.
+The [integration test](tests/test_pgvector.py) uses an isolated PostgreSQL schema and fixed embeddings. Run it alongside the nine regression tests with `TEST_PGVECTOR=1 make test` while the database is running. Ingest a small fixture directory twice and verify stable IDs. Then edit a file, remove another one, and check that the changed content is retrievable and the removed ID is absent.
 
 ### 65. How would you compare two models for this project?
 
@@ -320,7 +320,7 @@ Check the snapshot and derived search query first. Then inspect the retrieved te
 
 ### 74. A runbook change does not appear in the answer. What do you check?
 
-Verify that `make ingest` succeeded and that the Chroma directory resolves to the project you are running. Inspect the indexed document by filename and test the same query again. If the updated document is retrieved, check whether the model omitted that part of the context.
+Verify that `make ingest` succeeded and that the ingester and API use the same PostgreSQL database. With Compose, rebuild the image after editing Markdown and rerun ingestion inside the app container. Inspect the indexed document by filename and test the same query again. If the updated document is retrieved, check whether the model omitted that part of the context.
 
 ### 75. Docker shows zero containers with `status: "unavailable"`. How do you investigate?
 
@@ -384,6 +384,6 @@ Describe what it demonstrably does and show a transcript or test result. For exa
 
 1. Run `uv sync --locked` and `make test`. Have the passing output available.
 2. Run `uv run --locked python cli.py summary`. Explain the distinction between the journal assessment and host metrics. Sanitize host details before sharing a transcript or screenshot.
-3. Open the [design diagrams](design.md) and trace `GET /debug` from `main.py` through `lda/summary.py` and `lda/llm.py`. Point to a runbook and explain how its filename becomes a Chroma record ID.
+3. Open the [design diagrams](design.md) and trace `GET /debug` from `main.py` through `lda/summary.py` and `lda/llm.py`. Point to a runbook and explain how its filename becomes the PostgreSQL primary key.
 4. For a live local-model demo, start LM Studio, choose the configured model, run `make ingest`, and rehearse the analysis with sample data you can share. Confirm that the LM Studio endpoint is local and leave the Camber key unset. Keep a sanitized transcript available for an offline interview.
 5. Close with one limitation and one change you would ship next. A replayable disk incident is a concrete first milestone, and [the roadmap](README.md#roadmap) lists what follows.

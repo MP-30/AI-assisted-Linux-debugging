@@ -22,7 +22,8 @@ flowchart LR
     Analysis -.->|"Snapshot on configured fallback"| Camber["Camber Cloud"]
 
     Exporter["Prometheus exporter<br/>lda/exporter.py"] -->|"Samples CPU and memory separately"| Metrics
-    Prometheus["Prometheus"] -->|"Scrapes metrics endpoint"| Exporter
+    Prometheus["Prometheus in Compose"] -->|"Scrapes every 15 seconds"| Exporter
+    Prometheus -->|"Stores timestamped samples"| TSDB[("prometheus_data")]
 ```
 
 The CLI and API call the same collector and diagnosis functions. Each request takes a fresh snapshot. The Prometheus exporter runs independently and exposes two gauges for CPU and memory. The host exporter listens on loopback port 9101. Prometheus uses Linux host networking to scrape it every 15 seconds and writes samples to a named volume. Its query UI listens on loopback port 9090.
@@ -30,6 +31,8 @@ The CLI and API call the same collector and diagnosis functions. Each request ta
 ### Linux Compose deployment
 
 The API uses Linux host networking and binds to `127.0.0.1:8000`. This lets its client reach host LM Studio on loopback port 1234. PostgreSQL 16 runs in a separate container and publishes its database port on `127.0.0.1:5433` by default. Compose waits for the database health check before starting the API. Host networking shares the network namespace only. Process, filesystem, Docker socket, and journal visibility depend on the container configuration.
+
+The [scrape configuration](prometheus.yml) assigns both gauges the job label `linux-host`. The exporter samples CPU over a one-second interval and then reads RAM usage. Prometheus records the exposed values on its own 15-second schedule. The [Compose service](compose.yaml) mounts `prometheus_data` at `/prometheus`, so a replacement container can query the existing time series. The diagnosis pipeline uses a fresh snapshot for each request. Historical samples are available separately through the Prometheus query API.
 
 ## Snapshot and health assessment
 

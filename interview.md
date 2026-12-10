@@ -100,6 +100,8 @@ A log line can quote an error that has already been resolved, and the sample can
 
 It runs separately and exposes CPU and memory utilization as gauges because the values can rise or fall. Prometheus can scrape the endpoint over time. The main API takes snapshots on demand. Compose runs Prometheus with a 15-second scrape interval and persistent storage. The host exporter listens on port 9101 and FastAPI on port 8000.
 
+**How did you verify the 15-second interval and persistence?** I queried the Prometheus HTTP API for the raw CPU and RAM samples. Four consecutive timestamps in each series gave three 15-second intervals. I then recreated only the Prometheus container and queried both series again. The earlier timestamp–value pairs were still present, alongside fresh samples. The [README](README.md#verify-stored-samples) includes the query and recreation command.
+
 ## Python, concurrency, and the API
 
 ### 22. Walk me through `GET /debug` at the function level.

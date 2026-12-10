@@ -6,6 +6,8 @@ Linux Debug Assistant is a FastAPI service and CLI that collects CPU, memory, di
 
 The `lm-studio` branch runs the diagnostic API with PostgreSQL 16, pgvector, and a chat model served on the Linux host. The `lm-studio-v1` tag marks the tested local-model version. Use `git show lm-studio-v1` to inspect it. The live container test returned HTTP 200 from `/debug` with cloud fallback disabled. Local diagnosis requires no OpenAI API key.
 
+The `prometheus-monitoring` branch adds host CPU and RAM history. The `prometheus-v1` tag marks the version tested for 15-second scrapes and persistence across container recreation.
+
 ## How it works
 
 ```mermaid
@@ -136,6 +138,20 @@ curl http://127.0.0.1:9101/metrics
 ```
 
 Prometheus scrapes the host every 15 seconds. Open the [local Prometheus UI](http://127.0.0.1:9090) and query `system_cpu_usage_percent{job="linux-host"}` or `system_memory_usage_percent{job="linux-host"}`. Samples are stored in the Compose volume `prometheus_data` and survive container recreation. FastAPI continues to serve diagnostics on port 8000.
+
+### Verify stored samples
+
+After at least a minute of collection, query Prometheus for the raw timestamps and values of both gauges:
+
+```sh
+curl -fsSG http://127.0.0.1:9090/api/v1/query \
+  --data-urlencode 'query={job="linux-host",__name__=~"system_(cpu|memory)_usage_percent"}[5m]' \
+  | python3 -m json.tool
+```
+
+Each entry in `values` is a Unix timestamp and a percentage. In the `prometheus-v1` live test, four consecutive samples for each gauge had three gaps of exactly 15 seconds. To repeat the persistence check, record those timestamps, run `docker compose up -d --force-recreate --no-deps prometheus`, and repeat the query after the next scrape. Within the five-minute window, both series should contain their earlier samples and a newer one.
+
+If either series is missing, check the [scrape target](http://127.0.0.1:9090/targets). The exporter runs on the host. After a host reboot, start it again before checking for fresh samples.
 
 ## Make shortcuts
 

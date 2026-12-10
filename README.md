@@ -4,7 +4,7 @@ Linux Debug Assistant is a FastAPI service and CLI that collects CPU, memory, di
 
 ## Project status
 
-The CLI and API collect host diagnostics, classify journal errors, and retrieve troubleshooting runbooks from ChromaDB. The regression suite covers the CLI, the API, journal handling, and model fallback using mocked model responses. The next milestone is a repeatable diagnosis with a local LM Studio model. See the [roadmap](#roadmap).
+The CLI and API collect host diagnostics, classify journal errors, and retrieve troubleshooting runbooks from pgvector. The regression suite covers the CLI, the API, journal handling, and model fallback using mocked model responses. The next milestone is a repeatable diagnosis with a local LM Studio model. See the [roadmap](#roadmap).
 
 ## How it works
 
@@ -12,7 +12,7 @@ The CLI and API collect host diagnostics, classify journal errors, and retrieve 
 flowchart LR
     A[Linux diagnostics] --> S[System summary]
     S -->|/summary| U((User))
-    S --> Q[(ChromaDB runbook index)]
+    S --> Q[(pgvector runbook index)]
     S --> L[LM Studio]
     Q -->|Up to two runbooks| L
     S -.->|If LM Studio fails and Camber is configured| C[Camber Cloud]
@@ -43,6 +43,18 @@ uv run --locked uvicorn main:app --reload
 
 The API listens on <http://127.0.0.1:8000> by default. Interactive documentation is at <http://127.0.0.1:8000/docs>. Network checks resolve `google.com` and ping `8.8.8.8`.
 
+### Docker Compose on Linux
+
+```sh
+docker compose up -d --build
+docker compose exec linux-debug-assistant python ingest.py
+curl http://127.0.0.1:8000/summary
+```
+
+The app reaches host LM Studio on port 1234 and PostgreSQL on loopback port 5433. Set `PGPORT`, `PGDATABASE`, `PGUSER`, and `PGPASSWORD` in `.env` to override the local development defaults (5433, linux_debug, assistant, assistant). Choose the database credentials before the first startup. Compose persists the database and the embedding model cache in named volumes. Rebuild the app and rerun ingestion after changing the bundled Markdown files. Existing installations can regenerate the index from those files.
+
+With the database running, `TEST_PGVECTOR=1 make test` includes a database integration test in a temporary schema.
+
 ## Usage
 
 | Method | Path | Returns |
@@ -69,14 +81,15 @@ Docker reports `unavailable` when the SDK cannot query the daemon. The journal c
 
 1. Start the LM Studio server and load a chat model.
 2. Set `LM_STUDIO_MODEL` in `.env` to the model ID shown by LM Studio if it differs from the default.
-3. Run `make ingest` to synchronize the Markdown files under `knowledge_base/` with the local Chroma index.
+3. Run `make ingest` to synchronize the Markdown files under `knowledge_base/` with PostgreSQL (start it first with `docker compose up -d pgvector`).
 4. Run `uv run --locked python cli.py debug` or call `GET /debug`.
 
-The runbooks cover disk space and high I/O wait, Docker container exit codes, and memory and swap pressure. Re-run `make ingest` after adding, changing, or removing a runbook. The first ingestion may download Chroma’s local embedding model. Diagnosis can still run when the index is empty or unavailable.
+The runbooks cover disk space and high I/O wait, Docker container exit codes, and memory and swap pressure. Re-run `make ingest` after adding, changing, or removing a runbook. The first ingestion may download the local MiniLM embedding model. Diagnosis can still run when the index is empty or unavailable.
 
 | Environment variable | Default | Purpose |
 |---|---|---|
 | `LM_STUDIO_URL` | `http://localhost:1234/v1` | OpenAI-compatible endpoint of LM Studio |
+| `LM_STUDIO_TIMEOUT_SECONDS` | `180` | Time allowed for a local model response |
 | `LM_STUDIO_MODEL` | `google/gemma-3-1b` | Chat model ID as reported by LM Studio |
 | `CAMBER_API_KEY` | Unset | Enables the Camber fallback when LM Studio fails |
 | `CAMBER_AGENT_TAG` | `@username.linux_debugger` | Camber agent that receives the request |
@@ -114,12 +127,12 @@ The exporter exposes `system_cpu_usage_percent` and `system_memory_usage_percent
 - `main.py` and `cli.py` provide the API and CLI.
 - `lda/summary.py` combines the system collectors in `lda/`.
 - `lda/llm.py` retrieves runbooks and calls the configured model provider.
-- `ingest.py` indexes `knowledge_base/` into `chroma_db/`.
+- `ingest.py` indexes `knowledge_base/` into the PostgreSQL table `linux_runbooks`.
 - `tests/` contains regression tests for the API, CLI, model fallback, and journal handling.
 
 ## Roadmap
 
 1. **Build a reproducible disk-space demo.** Save a synthetic incident with `disk.used_percent` set to `99` and a journal entry containing `No space left on device`. Add a small replay command that runs the fixture through the same classification and diagnosis code as live data. Record a local LM Studio run that cites the disk evidence and suggests read-only checks such as `df -h` and `df -i`. The demo should work without filling the host disk or sending host logs to a cloud provider.
 2. **Show which runbooks informed the diagnosis.** Return the retrieved filenames alongside the analysis in the CLI and API, and ask the model to distinguish observed evidence from possible causes. Verify that the disk incident lists `disk_runbook.md` and that diagnosis still works with an empty index.
-3. **Automate checks on pull requests.** Add a Linux workflow that runs `uv sync --locked`, `make test`, and `make lint`. Add a Chroma regression test that uses a temporary index and fixed test embeddings to verify repeat ingestion, updates, and deletions without downloading an embedding model.
+3. **Automate checks on pull requests.** Add a Linux workflow that runs `uv sync --locked`, `make test`, and `make lint`.
 4. **Add one finding based on metrics.** Start with a configurable disk-usage threshold. Report the observed usage and threshold in the finding, and test that the disk alert works when journal data is unavailable. Keep the journal assessment visible as its own signal.

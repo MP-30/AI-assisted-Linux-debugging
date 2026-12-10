@@ -3,13 +3,11 @@ import json
 import logging
 import os
 
-import chromadb
 import httpx
-from chromadb.errors import NotFoundError
 from dotenv import load_dotenv
 from openai import AsyncOpenAI, OpenAIError
 
-from .runbooks import CHROMA_DB_DIR, RUNBOOKS_COLLECTION
+from .runbooks import search_runbooks
 
 load_dotenv()
 logger = logging.getLogger(__name__)
@@ -25,24 +23,13 @@ class DebugUnavailable(RuntimeError):
 
 
 def _get_relevant_runbooks(query: str) -> str:
-    """Retrieve up to two runbooks from an existing local index."""
-    if CHROMA_DB_DIR.is_dir():
-        try:
-            client = chromadb.PersistentClient(path=str(CHROMA_DB_DIR))
-            collection = client.get_collection(name=RUNBOOKS_COLLECTION)
-            result_count = min(collection.count(), 2)
-            if result_count:
-                matches = collection.query(
-                    query_texts=[query], n_results=result_count, include=["documents"]
-                )
-                documents = matches["documents"]
-                if documents and documents[0]:
-                    return "\n\n---\n\n".join(documents[0])
-        except NotFoundError:
-            pass
-        # An optional lookup can fail in Chroma, SQLite, or the embedding runtime.
-        except Exception as error:  # noqa: BLE001
-            logger.warning("Runbook lookup failed (%s)", type(error).__name__)
+    try:
+        documents = search_runbooks(query)
+        if documents:
+            return "\n\n---\n\n".join(documents)
+    # Retrieval is optional when PostgreSQL or the embedding runtime is unavailable.
+    except Exception as error:  # noqa: BLE001
+        logger.warning("Runbook lookup failed (%s)", type(error).__name__)
     return "No matching troubleshooting runbooks found."
 
 
@@ -61,7 +48,10 @@ CURRENT SYSTEM SUMMARY
 
 async def _call_local_lm_studio(prompt: str) -> str:
     async with AsyncOpenAI(
-        base_url=LM_STUDIO_URL, api_key="lm-studio", timeout=30.0, max_retries=0
+        base_url=LM_STUDIO_URL,
+        api_key="lm-studio",
+        timeout=float(os.getenv("LM_STUDIO_TIMEOUT_SECONDS", "180")),
+        max_retries=0,
     ) as client:
         response = await client.chat.completions.create(
             model=LM_STUDIO_MODEL,

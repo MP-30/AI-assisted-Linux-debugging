@@ -1,0 +1,12 @@
+services:
+  linux-debug-assistant:
+    build: .
+    image: linux-debug-assistant
+    # Linux host networking lets the app reach LM Studio on host loopback.
+    network_mode: host
+    environment:
+      LM_STUDIO_URL: ${LM_STUDIO_URL:-http://127.0.0.1:1234/v1}
+      LM_STUDIO_MODEL: ${LM_STUDIO_MODEL:-google/gemma-3-1b}
+      CAMBER_API_KEY: ${CAMBER_API_KEY:-}
+      CAMBER_AGENT_TAG: ${CAMBER_AGENT_TAG:-@username.linux_debugger}
+    command: ["uvicorn", "main:app", "--host", "127.0.0.1", "--port", "8000"]

@@ -25,7 +25,7 @@ flowchart LR
     Prometheus["Prometheus"] -->|"Scrapes metrics endpoint"| Exporter
 ```
 
-The CLI and API call the same collector and diagnosis functions. Each request takes a fresh snapshot. The Prometheus exporter runs independently and exposes two gauges for CPU and memory. The exporter and FastAPI both use port 8000 by default, so assign one a different port when running both.
+The CLI and API call the same collector and diagnosis functions. Each request takes a fresh snapshot. The Prometheus exporter runs independently and exposes two gauges for CPU and memory. The host exporter listens on loopback port 9101. Prometheus uses Linux host networking to scrape it every 15 seconds and writes samples to a named volume. Its query UI listens on loopback port 9090.
 
 ### Linux Compose deployment
 

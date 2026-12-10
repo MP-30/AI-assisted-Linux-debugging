@@ -98,7 +98,7 @@ A log line can quote an error that has already been resolved, and the sample can
 
 ### 21. How does the Prometheus exporter fit into the design?
 
-It runs separately and exposes CPU and memory utilization as gauges because the values can rise or fall. Prometheus can scrape the endpoint over time. The main API takes snapshots on demand. The exporter and the documented FastAPI command both default to port 8000, so simultaneous runs need distinct ports.
+It runs separately and exposes CPU and memory utilization as gauges because the values can rise or fall. Prometheus can scrape the endpoint over time. The main API takes snapshots on demand. Compose runs Prometheus with a 15-second scrape interval and persistent storage. The host exporter listens on port 9101 and FastAPI on port 8000.
 
 ## Python, concurrency, and the API
 
@@ -332,7 +332,7 @@ The metrics use different time windows. Some tasks may also be waiting on storag
 
 ### 77. The app starts, but the Prometheus exporter says the port is in use. Why?
 
-Both processes default to port 8000. Move FastAPI to another port, such as 8080, and make sure the Prometheus scrape target still points to the exporter.
+Check which process already owns port 9101 with `ss -ltnp 'sport = :9101'`. A running exporter already serves metrics at that address. The API uses port 8000.
 
 ### 78. How would you demonstrate a full filesystem incident without filling a real disk?
 

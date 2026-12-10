@@ -22,6 +22,17 @@ services:
       CAMBER_AGENT_TAG: ${CAMBER_AGENT_TAG:-@username.linux_debugger}
     command: ["uvicorn", "main:app", "--host", "127.0.0.1", "--port", "8000"]
 
+  prometheus:
+    image: prom/prometheus:v3.5.0
+    network_mode: host
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --web.listen-address=127.0.0.1:9090
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+
   pgvector:
     image: pgvector/pgvector:pg16
     environment:
@@ -41,3 +52,4 @@ services:
 volumes:
   pgdata:
   embedding_cache:
+  prometheus_data:

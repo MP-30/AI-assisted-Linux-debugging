@@ -122,14 +122,20 @@ When the Camber fallback is enabled, it receives the system summary, including j
 
 ## Prometheus exporter
 
-Run the exporter separately to serve CPU and memory metrics.
+Start the exporter on the Linux host from the project directory. Leave it running while collecting metrics.
 
 ```sh
 uv run --locked python -m lda.exporter
-curl http://127.0.0.1:8000/metrics
 ```
 
-The exporter exposes `system_cpu_usage_percent` and `system_memory_usage_percent`. To run it alongside FastAPI, start FastAPI on another port with `uv run --locked uvicorn main:app --port 8080`.
+In a second terminal, start Prometheus and check the exporter.
+
+```sh
+docker compose up -d prometheus
+curl http://127.0.0.1:9101/metrics
+```
+
+Prometheus scrapes the host every 15 seconds. Open the [local Prometheus UI](http://127.0.0.1:9090) and query `system_cpu_usage_percent{job="linux-host"}` or `system_memory_usage_percent{job="linux-host"}`. Samples are stored in the Compose volume `prometheus_data` and survive container recreation. FastAPI continues to serve diagnostics on port 8000.
 
 ## Make shortcuts
 
